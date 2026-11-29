@@ -11,12 +11,12 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 const LAUNCHER_HINT: &str =
-    "Horizon does not download the game: play {version} once in the launcher you play \
-Minecraft Java Edition with so it downloads the game's files, then rerun. Horizon reads the \
-official launcher's folder, ATLauncher's and the CurseForge app's; for Prism Launcher, MultiMC, \
-the Modrinth App or GDLauncher, prepare from the Horizon launcher, which finds their files. If your launcher keeps \
-them in another folder, pass --minecraft-dir or set HORIZON_MINECRAFT_DIR.";
-const SERVER_HINT: &str = "Horizon does not download the game: download the {version} server jar yourself (minecraft.net/download/server \
+    "Volt prepares the native client from your own Minecraft Java Edition files. Play {version} \
+once in the Minecraft launcher you use so it downloads the required client jar and libraries, then \
+prepare again. Volt checks the official launcher's folder, ATLauncher and the CurseForge app; for \
+Prism Launcher, MultiMC, the Modrinth App or GDLauncher, choose their Minecraft folder in Volt. \
+If your launcher keeps files elsewhere, pass --minecraft-dir or set HORIZON_MINECRAFT_DIR.";
+const SERVER_HINT: &str = "Volt does not bundle Minecraft server files. Download the {version} server jar yourself (minecraft.net/download/server \
 while {version} is the current release, otherwise the downloads.server.url in your launcher's \
 versions/{version}/{version}.json), then pass --server-jar PATH or set HORIZON_SERVER_JAR.";
 
@@ -148,9 +148,29 @@ impl GameFiles {
     pub(crate) fn hint(&self, version: &str) -> String {
         let mut text = hint(LAUNCHER_HINT, version);
         if !self.searched.is_empty() {
-            text += &format!(" Horizon looked for {version} in:");
+            text += &format!(" Volt looked for Minecraft Java {version} in:");
+            let mut other_versions = Vec::new();
             for (launcher, folder) in &self.searched {
                 text += &format!("\n  {} ({launcher})", folder.display());
+                if let Ok(entries) = fs::read_dir(folder.join("versions")) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if name != version
+                            && path.join(format!("{name}.jar")).is_file()
+                            && !other_versions.iter().any(|found| found == &name)
+                        {
+                            other_versions.push(name);
+                        }
+                    }
+                }
+            }
+            if !other_versions.is_empty() {
+                other_versions.sort();
+                text += &format!(
+                    "\n  Other installed version(s): {}. These are different Minecraft versions; this native Rust client build is pinned to {version} and cannot use those jars.",
+                    other_versions.join(", ")
+                );
             }
         }
         text
@@ -315,7 +335,7 @@ pub(crate) fn import_manifest(lock: &Lock, files: &GameFiles) -> Result<Value, S
             let pinned = lock.pin("manifest_sha1")?;
             if !(destination.exists() && lock.manifest_accepted(&digest(&destination, "sha1")?)) {
                 return Err(format!(
-                    "{} is not a {version} version file Horizon knows (sha1 {checksum}): your \
+                    "{} is not a {version} version file accepted by this Volt build (sha1 {checksum}): your \
                      launcher may have rewritten it, or Mojang republished it. Prepare from the \
                      Horizon launcher, which downloads Mojang's own, or save \
                      https://piston-meta.mojang.com/v1/packages/{pinned}/{version}.json as {} \
@@ -1451,7 +1471,7 @@ mod tests {
             "Missing {}",
             empty.join("versions/9.9/9.9.json").display()
         )));
-        assert!(error.contains("Horizon looked for 9.9 in:"), "{error}");
+        assert!(error.contains("Volt looked for Minecraft Java 9.9 in:"), "{error}");
         assert!(error.contains(&format!("\n  {} (the folder chosen)", empty.display())));
         assert!(error.contains(&format!(
             "\n  {} (the launcher above it)",
