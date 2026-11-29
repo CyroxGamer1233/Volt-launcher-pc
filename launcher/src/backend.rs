@@ -548,7 +548,6 @@ pub(crate) fn github_release_asset_digest(tag: &str, asset: &str) -> Result<Stri
     github_release_asset_digest_from_json(&release, tag, asset)
 }
 
-#[cfg(test)]
 pub(crate) fn github_release_asset_digest_from_json(
     release: &serde_json::Value,
     tag: &str,
