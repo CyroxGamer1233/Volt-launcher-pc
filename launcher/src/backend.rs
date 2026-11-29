@@ -9,8 +9,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-pub const REPO: &str = "horizon-rust/horizon";
-pub const README_URL: &str = "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
+pub const REPO: &str = "CyroxGamer1233/Volt-launcher-pc";
+pub const README_URL: &str = "https://github.com/CyroxGamer1233/Volt-launcher-pc";
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
@@ -536,6 +536,42 @@ pub(crate) fn fetch_small(url: &str) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// The SHA-256 the release's signed checksums give for `asset`, or why it must not be installed.
+/// GitHub's release-assets API returns a server-computed SHA-256 digest for each uploaded
+/// asset. The Volt fork has no private Ed25519 release-signing key, so its own Windows assets
+/// use this digest and are still checked locally against the complete downloaded archive.
+pub(crate) fn github_release_asset_digest(tag: &str, asset: &str) -> Result<String, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/{tag}");
+    let release = get(&url)
+        .map_err(|_| format!("Could not read the GitHub release metadata for {tag}."))?
+        .into_json::<serde_json::Value>()
+        .map_err(|_| format!("GitHub returned invalid release metadata for {tag}."))?;
+    github_release_asset_digest_from_json(&release, tag, asset)
+}
+
+#[cfg(test)]
+pub(crate) fn github_release_asset_digest_from_json(
+    release: &serde_json::Value,
+    tag: &str,
+    asset: &str,
+) -> Result<String, String> {
+    let digest = release
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|assets| {
+            assets.iter().find(|entry| {
+                entry.get("name").and_then(serde_json::Value::as_str) == Some(asset)
+            })
+        })
+        .and_then(|entry| entry.get("digest"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .ok_or_else(|| format!("GitHub did not provide a SHA-256 digest for {asset} in {tag}."))?;
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("GitHub returned an invalid SHA-256 digest for {asset} in {tag}."));
+    }
+    Ok(digest.to_ascii_lowercase())
+}
+
 fn signed_digest(tag: &str, asset: &str) -> Result<String, String> {
     crate::signed::digest(
         tag,
