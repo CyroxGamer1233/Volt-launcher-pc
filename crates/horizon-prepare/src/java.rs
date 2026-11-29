@@ -249,6 +249,19 @@ fn find_tools(major: i64, more: &[PathBuf], compiler: bool) -> Result<Jdk, Strin
             candidates.push((executable(&bin, "javac"), executable(&bin, "java"), "PATH"));
         }
     }
+    // Windows releases keep the matching Temurin JDK in `runtime` beside the
+    // preparer. This is needed when the bundled exporter classes must be compiled.
+    if let Some(home) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("runtime")))
+    {
+        let bin = home.join("bin");
+        candidates.push((
+            executable(&bin, "javac"),
+            executable(&bin, "java"),
+            "bundled JDK",
+        ));
+    }
     if cfg!(target_os = "macos") {
         if let Ok(out) = command("/usr/libexec/java_home")
             .args(["-v", &major.to_string()])
