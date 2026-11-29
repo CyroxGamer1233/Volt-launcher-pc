@@ -1,5 +1,4 @@
-
-name: Windows PC Build
+name: Volt PC Windows Build
 
 on:
   workflow_dispatch:
@@ -11,22 +10,29 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
-      - "crates/**"
       - "launcher/**"
+      - "crates/**"
+      - "mods/horizon/src/test/java/**"
+      - "research-lock.json"
       - "third_party/**"
+      - "packaging/**"
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-pc-${{ github.ref }}
+  group: volt-pc-windows-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build original launcher and desktop client
+    name: Build and package Volt PC for Windows x64
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 120
+
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -C target-feature=+crt-static
 
     steps:
       - name: Check out source
@@ -39,41 +45,125 @@ jobs:
         with:
           toolchain: "1.95.0"
 
+      - name: Set Cargo build parallelism
+        shell: pwsh
+        run: |
+          $cores = [Environment]::ProcessorCount
+          "CARGO_BUILD_JOBS=$cores" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          key: windows-x64
+          key: volt-windows-x64
 
-      - name: Build original Volt launcher
-        run: cargo build --release --manifest-path launcher/Cargo.toml
-
-      - name: Build native desktop game
-        run: cargo build --release -p horizon-client --bin horizon-client
-
-      - name: Stage executables
+      - name: Verify launcher edition and version
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $manifest = Get-Content "launcher/Cargo.toml" -Raw
+          if ($manifest -notmatch '(?m)^edition\s*=\s*"2024"$') {
+            throw "launcher/Cargo.toml must use Rust edition 2024."
+          }
+          if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not read the launcher version from launcher/Cargo.toml."
+          }
+          "APP_VERSION=$($Matches[1])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-          if (!(Test-Path "launcher/target/release/horizon-launcher.exe")) {
-            throw "Original launcher executable was not generated."
+      - name: Build desktop launcher
+        run: cargo build --release --manifest-path launcher/Cargo.toml
+
+      - name: Build native game and companion tools
+        run: cargo build --release --bins -p horizon-client -p horizon-prepare -p horizon-server
+
+      - name: Stage Windows application files
+        shell: pwsh
+        run: |
+          $dist = Join-Path $env:GITHUB_WORKSPACE "dist"
+          $app = Join-Path $dist "App"
+
+          if (Test-Path $dist) {
+            Remove-Item $dist -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $app | Out-Null
+
+          $binaries = @(
+            @{ Source = "launcher/target/release/horizon-launcher.exe"; Name = "horizon-launcher.exe" },
+            @{ Source = "target/release/horizon-client.exe"; Name = "horizon-client.exe" },
+            @{ Source = "target/release/horizon-ctl.exe"; Name = "horizon-ctl.exe" },
+            @{ Source = "target/release/horizon-prepare.exe"; Name = "horizon-prepare.exe" },
+            @{ Source = "target/release/horizon-server.exe"; Name = "horizon-server.exe" }
+          )
+
+          foreach ($binary in $binaries) {
+            if (!(Test-Path $binary.Source -PathType Leaf)) {
+              throw "Required Windows executable was not generated: $($binary.Source)"
+            }
+            Copy-Item -LiteralPath $binary.Source -Destination (Join-Path $app $binary.Name)
           }
 
-          if (!(Test-Path "target/release/horizon-client.exe")) {
-            throw "Desktop game executable was not generated."
+          Copy-Item -LiteralPath "packaging/PLAY.txt" -Destination (Join-Path $app "PLAY.txt")
+          if (Test-Path "LICENSE") {
+            Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $app "LICENSE")
           }
 
-          Copy-Item launcher/target/release/horizon-launcher.exe dist/
-          Copy-Item target/release/horizon-client.exe dist/
+          Get-ChildItem $app -File | ForEach-Object {
+            Write-Host ("Staged {0} ({1:N0} bytes)" -f $_.Name, $_.Length)
+          }
 
-          Compress-Archive -Path dist/* -DestinationPath Volt-Windows-x64-executables.zip
+      - name: Create portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/App/*" -DestinationPath "dist/Volt-PC-Portable-x64.zip" -CompressionLevel Optimal -Force
 
-      - name: Upload Windows executables
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup installation failed."
+          }
+
+      - name: Build Windows setup EXE
+        shell: pwsh
+        run: |
+          $iscc = Join-Path "${env:ProgramFiles(x86)}" "Inno Setup 6/ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            $iscc = Join-Path $env:ProgramFiles "Inno Setup 6/ISCC.exe"
+          }
+          if (!(Test-Path $iscc)) {
+            throw "Inno Setup compiler (ISCC.exe) was not found after installation."
+          }
+
+          & $iscc "/DAppVersion=$env:APP_VERSION" "packaging/windows/volt-launcher.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup failed to create the Windows installer."
+          }
+
+          $setup = "dist/Volt-Launcher-Setup-x64.exe"
+          if (!(Test-Path $setup -PathType Leaf)) {
+            throw "The setup EXE was not created."
+          }
+
+      - name: Create SHA-256 checksums
+        shell: pwsh
+        run: |
+          $files = @(
+            "dist/Volt-Launcher-Setup-x64.exe",
+            "dist/Volt-PC-Portable-x64.zip"
+          )
+
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $([System.IO.Path]::GetFileName($file))"
+          }
+          $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload Windows setup and portable build
         uses: actions/upload-artifact@v4
         with:
-          name: Volt-Windows-x64-executables
+          name: Volt-PC-Windows-x64
           path: |
-            dist/*.exe
-            Volt-Windows-x64-executables.zip
+            dist/Volt-Launcher-Setup-x64.exe
+            dist/Volt-PC-Portable-x64.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
