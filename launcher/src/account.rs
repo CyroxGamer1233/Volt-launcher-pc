@@ -612,7 +612,17 @@ fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, String> {
     }))
 }
 
-/// What the keychain keeps for one account.
+/// The identity provider that issued an account's game session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    #[default]
+    Microsoft,
+    ElyBy,
+}
+
+/// What the keychain keeps for one account. Microsoft fields are reused for the token and
+/// client token where a provider uses the Yggdrasil protocol; `provider` keeps them distinct.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Secrets {
     refresh_token: String,
@@ -625,6 +635,9 @@ pub struct Secrets {
     /// existed passed the same check at sign-in, which refuses everyone else.
     #[serde(default = "owned_at_sign_in")]
     owns: bool,
+    /// Old keychain entries are Microsoft sessions; new Ely.by entries identify themselves.
+    #[serde(default)]
+    provider: Provider,
 }
 fn owned_at_sign_in() -> bool {
     true
@@ -645,6 +658,113 @@ pub fn finish_sign_in(ep: &Endpoints, ms: MsTokens) -> Result<(Account, Secrets)
     Ok((account, Secrets::new(ms.refresh, mc)))
 }
 
+/// Authenticate an Ely.by Minecraft profile. The password is sent only to Ely.by over HTTPS;
+/// neither the password nor the TOTP code is written to disk or the keychain.
+pub fn sign_in_ely_by_and_save(
+    login: &str,
+    password: &str,
+    totp: &str,
+) -> Result<Account, String> {
+    let login = login.trim();
+    if login.is_empty() || password.is_empty() {
+        return Err("Enter your Ely.by username/email and password.".into());
+    }
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|_| "Could not create an Ely.by client token.")?;
+    let client_token = format!(
+        "volt-{}",
+        random.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    );
+    let password = if totp.trim().is_empty() {
+        password.to_owned()
+    } else {
+        format!("{}:{}", password, totp.trim())
+    };
+    let request = json!({
+        "username": login,
+        "password": password,
+        "clientToken": client_token,
+        "requestUser": true,
+    });
+    let (status, response) = send(
+        request_to("POST", "https://authserver.ely.by/auth/authenticate"),
+        Some(Body::Json(request)),
+        "Ely.by",
+    )?;
+    if status != 200 {
+        let message = str_field(&response, "errorMessage")
+            .unwrap_or_else(|| "Ely.by rejected the sign-in.".into());
+        if message.to_ascii_lowercase().contains("two factor")
+            || message.to_ascii_lowercase().contains("2fa")
+        {
+            return Err("This Ely.by account uses two-factor authentication. Enter the current 6-digit code.".into());
+        }
+        return Err(format!("Ely.by: {message}"));
+    }
+    let access_token = str_field(&response, "accessToken")
+        .filter(|token| !token.is_empty())
+        .ok_or("Ely.by did not return an access token.")?;
+    let profile = response
+        .get("selectedProfile")
+        .ok_or("This Ely.by account has no Minecraft profile.")?;
+    let name = str_field(profile, "name")
+        .ok_or("Ely.by did not return the Minecraft profile name.")?;
+    let raw_uuid = str_field(profile, "id")
+        .ok_or("Ely.by did not return the Minecraft profile UUID.")?;
+    let uuid: String = raw_uuid
+        .chars()
+        .filter(|character| *character != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if uuid.len() != 32 || !uuid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Ely.by returned an invalid Minecraft profile UUID.".into());
+    }
+    let account = Account {
+        uuid: uuid.clone(),
+        name,
+        skin: None,
+        cape: None,
+    };
+    let secrets = Secrets::ely_by(access_token, client_token);
+    let mut accounts = Accounts::load();
+    accounts.add(store(), account.clone(), &secrets)?;
+    accounts.save()?;
+    Ok(account)
+}
+
+/// Validate an Ely.by access token and refresh it when Ely.by says it has expired.
+fn refresh_ely_by(secrets: &Secrets) -> Result<Secrets, String> {
+    let validate = send(
+        request_to("POST", "https://authserver.ely.by/auth/validate"),
+        Some(Body::Json(json!({ "accessToken": secrets.minecraft_token }))),
+        "Ely.by",
+    )?;
+    if validate.0 == 200 {
+        return Ok(secrets.clone());
+    }
+    let refresh = send(
+        request_to("POST", "https://authserver.ely.by/auth/refresh"),
+        Some(Body::Json(json!({
+            "accessToken": secrets.minecraft_token,
+            "clientToken": secrets.refresh_token,
+        }))),
+        "Ely.by",
+    )?;
+    if refresh.0 != 200 {
+        return Err(str_field(&refresh.1, "errorMessage")
+            .unwrap_or_else(|| "Ely.by session expired. Sign in again.".into()));
+    }
+    let access_token = str_field(&refresh.1, "accessToken")
+        .filter(|token| !token.is_empty())
+        .ok_or("Ely.by did not return a refreshed access token.")?;
+    let mut renewed = secrets.clone();
+    renewed.minecraft_token = access_token;
+    if let Some(client_token) = str_field(&refresh.1, "clientToken") {
+        renewed.refresh_token = client_token;
+    }
+    Ok(renewed)
+}
+
 impl Secrets {
     fn new(refresh_token: String, mc: Minecraft) -> Self {
         Self {
@@ -653,6 +773,18 @@ impl Secrets {
             minecraft_expires_at: mc.expires_at,
             xuid: mc.xuid,
             owns: true,
+            provider: Provider::Microsoft,
+        }
+    }
+
+    fn ely_by(access_token: String, client_token: String) -> Self {
+        Self {
+            refresh_token: client_token,
+            minecraft_token: access_token,
+            minecraft_expires_at: u64::MAX,
+            xuid: None,
+            owns: false,
+            provider: Provider::ElyBy,
         }
     }
 }
