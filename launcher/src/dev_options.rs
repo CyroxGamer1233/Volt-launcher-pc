@@ -3,6 +3,18 @@
 use super::*;
 
 impl Launcher {
+    /// Clicks on the launcher's version still count as a harmless Settings shortcut.
+    pub(super) fn version_clicked(&mut self) {
+        if self.dev_options {
+            return;
+        }
+        self.dev_clicks += 1;
+        if self.dev_clicks >= 7 {
+            self.dev_options = true;
+            self.go(Page::Settings);
+        }
+    }
+
     /// The offline-account setting shown in Settings > Account.
     pub(super) fn dev_options_section(
         &self,
