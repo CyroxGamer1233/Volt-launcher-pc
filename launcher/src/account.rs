@@ -1257,6 +1257,13 @@ impl Accounts {
         let uuid = self.selected.as_ref()?;
         self.accounts.iter().find(|a| &a.uuid == uuid)
     }
+
+    /// The provider is taken from the OS keychain, never from the editable accounts.json file.
+    pub fn provider(&self, account: &Account, store: &dyn SecretStore) -> Provider {
+        secrets_in(store, &account.uuid)
+            .map(|secrets| secrets.provider)
+            .unwrap_or_default()
+    }
     /// Find an account by name (any case) or UUID (with or without dashes).
     pub fn find(&self, who: &str) -> Option<&Account> {
         let undashed = who.replace('-', "").to_lowercase();
@@ -1285,9 +1292,10 @@ impl Accounts {
     /// Whether an account here owned the game at its last check (the keychain's answer, no
     /// request): what Play and offline names need.
     pub fn has_owner(&self, store: &dyn SecretStore) -> bool {
-        self.accounts
-            .iter()
-            .any(|a| secrets_in(store, &a.uuid).is_some_and(|s| s.owns))
+        self.accounts.iter().any(|account| {
+            secrets_in(store, &account.uuid)
+                .is_some_and(|secrets| secrets.provider == Provider::Microsoft && secrets.owns)
+        })
     }
 
     /// Who plays now.
@@ -1478,6 +1486,38 @@ pub fn launch(
             }
             continue;
         };
+
+        if secrets.provider == Provider::ElyBy {
+            // Ely.by is a separate Yggdrasil identity. It must not go through Microsoft/Xbox
+            // entitlement checks, and its token is only valid with Ely.by-compatible servers.
+            if plays {
+                let renewed = refresh_ely_by(&secrets);
+                let (active, notice) = match renewed {
+                    Ok(active) => (active, None),
+                    Err(error) => (
+                        secrets.clone(),
+                        Some(format!(
+                            "Could not refresh the Ely.by session ({error}); trying the saved token."
+                        )),
+                    ),
+                };
+                if serde_json::to_string(&active).ok() != serde_json::to_string(&secrets).ok() {
+                    if let Ok(text) = serde_json::to_string(&active) {
+                        if let Err(error) = store.set(&account.uuid, &text) {
+                            if let Ok(mut last) = UNSAVED.lock() {
+                                *last = Some(format!(
+                                    "The renewed Ely.by session could not be saved ({error})."
+                                ));
+                            }
+                        }
+                    }
+                }
+                pass.session = Some((account.clone(), active));
+                pass.offline = notice;
+            }
+            continue;
+        }
+
         let before = serde_json::to_string(&secrets).ok();
         let (said, secrets) = match check(ep, client_id, &account, secrets) {
             Check::Owns(renewed, secrets) => {
@@ -1513,7 +1553,13 @@ pub fn launch(
             }
         }
     }
-    if owned { Ok(pass) } else { Err(NoOwner) }
+    // An Ely.by session may start the native client without Microsoft ownership. It does not
+    // become an official Minecraft owner and cannot be used to download Mojang game files.
+    if owned || pass.session.is_some() {
+        Ok(pass)
+    } else {
+        Err(NoOwner)
+    }
 }
 
 /// The owner gate before the game starts. With the window's hidden developer option
@@ -1564,13 +1610,22 @@ pub fn write_session_file(
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&path).map_err(|e| e.to_string())?;
-    let body = json!({
-        "name": account.name,
-        "uuid": account.uuid,
-        "access_token": secrets.minecraft_token,
-        "user_type": "msa",
-        "xuid": secrets.xuid,
-    });
+    let body = match secrets.provider {
+        Provider::Microsoft => json!({
+            "name": account.name,
+            "uuid": account.uuid,
+            "access_token": secrets.minecraft_token,
+            "user_type": "msa",
+            "xuid": secrets.xuid,
+        }),
+        Provider::ElyBy => json!({
+            "name": account.name,
+            "uuid": account.uuid,
+            "access_token": secrets.minecraft_token,
+            "user_type": "ely",
+            "join_url": "https://authserver.ely.by/session/join",
+        }),
+    };
     std::io::Write::write_all(&mut file, body.to_string().as_bytes()).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -1686,6 +1741,7 @@ fn java_player_with(
     };
     let (account, secrets) = pass
         .session
+        .filter(|(_, secrets)| secrets.provider == Provider::Microsoft)
         .or(pass.owner)
         .or_else(kept)
         .ok_or_else(|| NoOwner.to_string())?;
