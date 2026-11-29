@@ -370,16 +370,28 @@ impl Launcher {
         // `HORIZON_LAUNCHER_PROJECT=<slug>` (with `HORIZON_LAUNCHER_PAGE=mods`): opens that
         // project's page once a search finds it, for screenshots.
         if self.mods.browse.open.is_none() {
-            if let Ok(want) = std::env::var("HORIZON_LAUNCHER_PROJECT") {
-                if let Some(p) = self
-                    .mods
-                    .results
-                    .iter()
-                    .find(|p| p.id == want || p.slug == want)
-                    .cloned()
-                {
-                    std::env::remove_var("HORIZON_LAUNCHER_PROJECT");
-                    self.mods_open(p);
+            // Read this preview-only environment value once. Do not mutate the process
+            // environment: launcher worker threads may read it concurrently.
+            static PROJECT: std::sync::OnceLock<
+                std::sync::Mutex<Option<String>>,
+            > = std::sync::OnceLock::new();
+            let project = PROJECT.get_or_init(|| {
+                std::sync::Mutex::new(
+                    std::env::var("HORIZON_LAUNCHER_PROJECT").ok(),
+                )
+            });
+            if let Ok(mut wanted) = project.lock() {
+                if let Some(want) = wanted.as_ref() {
+                    if let Some(p) = self
+                        .mods
+                        .results
+                        .iter()
+                        .find(|p| p.id == *want || p.slug == *want)
+                        .cloned()
+                    {
+                        *wanted = None;
+                        self.mods_open(p);
+                    }
                 }
             }
         }
