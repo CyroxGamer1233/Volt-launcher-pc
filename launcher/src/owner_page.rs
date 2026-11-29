@@ -17,6 +17,13 @@ impl Launcher {
     /// `owner` as the window shows it: the developer option that lets offline names play without
     /// an owner (`dev_options`) hides the gate, as if the keychain hadn't answered yet.
     pub(crate) fn owner_shown(&self) -> Option<bool> {
+        // Ely.by is a separate Yggdrasil provider. It can start the native client, but is never
+        // presented as Microsoft ownership and must not trigger the Microsoft-owner overlay.
+        if self.accounts.selected().is_some_and(|account| {
+            self.accounts.provider(account, account::store()) == account::Provider::ElyBy
+        }) {
+            return None;
+        }
         match self.owner {
             Some(false) if self.settings.dev_offline => None,
             owner => owner,
