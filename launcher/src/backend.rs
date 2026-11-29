@@ -2259,14 +2259,20 @@ pub fn need_prepared(tag: &str) -> Result<(), String> {
 /// the gate, a sign-in that can't be renewed (no network, expired) still lets the game start,
 /// offline.
 pub fn client(tag: &str) -> Result<Command, String> {
-    let (session, offline) = account::session_for_game(&game_home(), false)
+    let settings = Settings::load();
+    let (session, offline) = account::session_for_game(&game_home(), settings.dev_offline)
         .map_err(|refused| format!("{refused} Sign in with `horizon-launcher account sign-in`."))?;
+    let player = account::Accounts::load().player();
     need_prepared(tag)?;
     complete_assets(tag);
     crate::browser::horizon::before_play(&game_home());
     let mut cmd = client_command(tag);
     if let Some(file) = session {
         cmd.arg("--session-file").arg(file);
+    } else if let account::Player::Offline(name) = player {
+        // An offline profile is a local identity, not a Microsoft session. Pass its name
+        // explicitly so the native client uses the selected account instead of generating one.
+        cmd.arg("--name").arg(name);
     }
     if let Some(e) = offline {
         eprintln!("Playing offline: {e}");
@@ -3058,11 +3064,10 @@ pub struct Settings {
     /// The player has read what installing a native mod starts (`native_mods::needs_notice`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_mods_noticed: bool,
-    /// Developer options (hidden: seven clicks on the sidebar's launcher version reveal them):
-    /// offline names play without an account that owns the game, in the window only
-    /// (`account::Accounts::play_as_with`, `account::launch_for_game`). Never a download: the game still
-    /// comes from the player's own install. Off by default, and absent from the file while off.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Allow local offline player profiles without a Microsoft account that owns the game.
+    /// This never downloads Minecraft files; the player must prepare from their own installation.
+    /// Offline profiles can join offline-mode servers, not online-mode servers.
+    #[serde(default)]
     pub dev_offline: bool,
 }
 
@@ -3100,7 +3105,14 @@ impl Settings {
                 fields.remove("language");
             }
         }
-        serde_json::from_value(value).unwrap_or_default()
+        // On Windows, make local/offline profiles available on a fresh install. An explicit
+        // saved false remains respected, so players can require Microsoft sign-in instead.
+        let offline_setting_missing = value.get("dev_offline").is_none();
+        let mut settings: Self = serde_json::from_value(value).unwrap_or_default();
+        if offline_setting_missing && cfg!(target_os = "windows") {
+            settings.dev_offline = true;
+        }
+        settings
     }
     /// Whether the launcher keeps its entry in the applications menu (Linux).
     pub fn desktop_entry(&self) -> bool {
