@@ -3023,6 +3023,7 @@ impl Launcher {
                     .child(group("Account", "user").mt_0())
                     .child(accounts)
                     .child(offline)
+                    .children(self.dev_options_section(n + 1, cx))
                     .child(group("Updates", "reload"))
                     .child(index_row(
                         n + 1,
@@ -3124,7 +3125,6 @@ impl Launcher {
             )
             .child(self.collection_section(cx))
             .children(self.agents_section(cx))
-            .children(self.dev_options_section(cx))
     }
 
     /// Settings' Game arguments row: the extra arguments the game starts with, kept in
