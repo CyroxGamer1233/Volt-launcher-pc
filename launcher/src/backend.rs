@@ -3469,7 +3469,7 @@ pub fn {f}("
     }
 
     #[test]
-    fn Windows_offline_accounts_default_and_persist_the_player_choice() {
+    fn windows_offline_accounts_default_and_persist_the_player_choice() {
         assert_eq!(Settings::parse("").dev_offline, cfg!(target_os = "windows"));
         assert_eq!(Settings::parse("{}").dev_offline, cfg!(target_os = "windows"));
         assert!(Settings::parse(r#"{"dev_offline":true}"#).dev_offline);
