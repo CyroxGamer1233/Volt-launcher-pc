@@ -18,7 +18,7 @@ on:
       - "packaging/**"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: volt-pc-windows-${{ github.ref }}
@@ -34,6 +34,8 @@ jobs:
       CARGO_TERM_COLOR: always
       RUSTFLAGS: -C target-feature=+crt-static
       HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+      HORIZON_LAUNCHER_VERSION: 0.2.${{ github.run_number }}
+      HORIZON_LAUNCHER_TAG: launcher@0.2.${{ github.run_number }}
 
     steps:
       - name: Check out source
@@ -73,7 +75,11 @@ jobs:
           if ($package.edition -ne "2024") {
             throw "The launcher must use Rust edition 2024; Cargo metadata reports $($package.edition)."
           }
-          "APP_VERSION=$($package.version)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $appVersion = $env:HORIZON_LAUNCHER_VERSION
+          if ([string]::IsNullOrWhiteSpace($appVersion)) {
+            $appVersion = $package.version
+          }
+          "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Check Microsoft sign-in configuration
         shell: pwsh
@@ -165,6 +171,55 @@ jobs:
             throw "The setup EXE was not created."
           }
 
+      - name: Build release archives
+        shell: pwsh
+        run: |
+          $game = Join-Path $env:GITHUB_WORKSPACE "dist/Game"
+          $launcher = Join-Path $env:GITHUB_WORKSPACE "dist/Launcher"
+
+          New-Item -ItemType Directory -Force -Path $game, $launcher | Out-Null
+          Copy-Item -Path "dist/App/*" -Destination $game -Recurse -Force
+          Remove-Item -LiteralPath (Join-Path $game "horizon-launcher.exe") -Force
+
+          Copy-Item -LiteralPath "dist/App/horizon-launcher.exe" -Destination $launcher
+
+          Compress-Archive -Path "dist/Game/*" -DestinationPath "dist/horizon-windows-x64.zip" -CompressionLevel Optimal -Force
+          Compress-Archive -Path "dist/Launcher/*" -DestinationPath "dist/horizon-launcher-windows-x64.zip" -CompressionLevel Optimal -Force
+
+          foreach ($archive in @("dist/horizon-windows-x64.zip", "dist/horizon-launcher-windows-x64.zip")) {
+            if (!(Test-Path $archive -PathType Leaf)) {
+              throw "Release archive was not created: $archive"
+            }
+          }
+
+      - name: Publish Volt game and launcher releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $date = Get-Date -Format "yyyy.MM.dd"
+          $gameTag = "v$date.$env:GITHUB_RUN_NUMBER"
+          $launcherTag = $env:HORIZON_LAUNCHER_TAG
+          if ([string]::IsNullOrWhiteSpace($launcherTag)) {
+            $launcherTag = "launcher@0.2.$env:GITHUB_RUN_NUMBER"
+          }
+
+          function Publish-AssetRelease([string]$tag, [string]$title, [string]$asset) {
+            gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $tag $asset --repo $env:GITHUB_REPOSITORY --clobber
+            } else {
+              gh release create $tag $asset --repo $env:GITHUB_REPOSITORY --title $title --notes "Windows x64 build produced by the Volt PC Windows workflow. Minecraft game files are not included; prepare them from your own Minecraft Java installation."
+            }
+            if ($LASTEXITCODE -ne 0) {
+              throw "Publishing release asset $asset to $tag failed."
+            }
+          }
+
+          "GAME_RELEASE_TAG=$gameTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Publish-AssetRelease $gameTag "Volt PC Game $date #$env:GITHUB_RUN_NUMBER" "dist/horizon-windows-x64.zip"
+          Publish-AssetRelease $launcherTag "Volt PC Launcher $env:APP_VERSION" "dist/horizon-launcher-windows-x64.zip"
+
       - name: Create SHA-256 checksums
         shell: pwsh
         run: |
@@ -186,6 +241,8 @@ jobs:
           path: |
             dist/Volt-Launcher-Setup-x64.exe
             dist/Volt-PC-Portable-x64.zip
+            dist/horizon-windows-x64.zip
+            dist/horizon-launcher-windows-x64.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
