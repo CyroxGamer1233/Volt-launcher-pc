@@ -2982,6 +2982,8 @@ impl Launcher {
         let plain = |s: &str| div().child(tr(s).to_string()).into_any_element();
         let (accounts, n) = self.account_rows(cx);
         let (offline, n) = self.offline_rows(n, cx);
+        let offline_accounts = self.dev_options_section(n + 1, cx);
+        let n = n + 1;
         let appearance = segments(
             "appearance",
             &[
@@ -3023,7 +3025,7 @@ impl Launcher {
                     .child(group("Account", "user").mt_0())
                     .child(accounts)
                     .child(offline)
-                    .children(self.dev_options_section(n + 1, cx))
+                    .children(offline_accounts)
                     .child(group("Updates", "reload"))
                     .child(index_row(
                         n + 1,
