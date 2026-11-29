@@ -3469,6 +3469,23 @@ pub fn {f}("
     }
 
     #[test]
+    fn Windows_offline_accounts_default_and_persist_the_player_choice() {
+        assert_eq!(Settings::parse("").dev_offline, cfg!(target_os = "windows"));
+        assert_eq!(Settings::parse("{}").dev_offline, cfg!(target_os = "windows"));
+        assert!(Settings::parse(r#"{"dev_offline":true}"#).dev_offline);
+        assert!(!Settings::parse(r#"{"dev_offline":false}"#).dev_offline);
+
+        // A deliberate opt-out must survive serialization and the next launch.
+        let disabled = Settings {
+            dev_offline: false,
+            ..Settings::default()
+        };
+        let encoded = serde_json::to_string(&disabled).unwrap();
+        assert!(encoded.contains(r#""dev_offline":false"#), "{encoded}");
+        assert!(!Settings::parse(&encoded).dev_offline);
+    }
+
+    #[test]
     fn the_game_arguments_setting_round_trips_and_reaches_the_command() {
         let settings = Settings::parse(r#"{"game_args":"--server-thread"}"#);
         assert_eq!(settings.game_args, "--server-thread");
