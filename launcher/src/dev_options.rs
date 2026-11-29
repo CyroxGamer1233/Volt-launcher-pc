@@ -32,12 +32,10 @@ impl Launcher {
         ));
 
         let detail = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
             .child(
-                "Use a local offline player name without Microsoft sign-in. Single-player and                  offline-mode servers work; online-mode servers still require an authenticated                  Microsoft account. The launcher never downloads Minecraft files in offline mode:                  prepare the game from your own Minecraft installation.",
-            );
+                "Use a local offline player name without Microsoft sign-in. Single-player and offline-mode servers work; online-mode servers still require an authenticated Microsoft account. The launcher never downloads Minecraft files in offline mode: prepare the game from your own Minecraft installation.",
+            )
+            .into_any_element();
 
         Some(index_row(
             index,
