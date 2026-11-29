@@ -136,6 +136,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $app "mods/horizon/src/test") | Out-Null
           Copy-Item -LiteralPath "mods/horizon/src/test/java" -Destination (Join-Path $app "mods/horizon/src/test/java") -Recurse
 
+          # Put the JDK beside the game preparer before making either the installer or portable ZIP.
+          $runtime = Join-Path $app "runtime"
+          New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+          Copy-Item -Path (Join-Path $env:JAVA_HOME "*") -Destination $runtime -Recurse -Force
+          if (!(Test-Path (Join-Path $runtime "bin/javac.exe") -PathType Leaf)) {
+            throw "The bundled Temurin JDK is missing bin/javac.exe."
+          }
+
           if (Test-Path "LICENSE") {
             Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $app "LICENSE")
           }
@@ -188,14 +196,9 @@ jobs:
           Copy-Item -Path "dist/App/*" -Destination $game -Recurse -Force
           Remove-Item -LiteralPath (Join-Path $game "horizon-launcher.exe") -Force
 
-          # The preparer compiles the original exporter classes from the user's local game files.
-          # Ship a matching JDK, not Mojang's game files, so first launch works without a separate
-          # Java developer-kit installation.
-          $runtime = Join-Path $game "runtime"
-          New-Item -ItemType Directory -Force -Path $runtime | Out-Null
-          Copy-Item -Path (Join-Path $env:JAVA_HOME "*") -Destination $runtime -Recurse -Force
-          if (!(Test-Path (Join-Path $runtime "bin/javac.exe") -PathType Leaf)) {
-            throw "The bundled Temurin JDK is missing bin/javac.exe."
+          # The staged application already contains the JDK beside horizon-prepare.
+          if (!(Test-Path (Join-Path $game "runtime/bin/javac.exe") -PathType Leaf)) {
+            throw "The game package is missing its bundled JDK compiler."
           }
 
           Copy-Item -LiteralPath "dist/App/horizon-launcher.exe" -Destination $launcher
