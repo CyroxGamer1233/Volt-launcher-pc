@@ -48,6 +48,13 @@ jobs:
         with:
           toolchain: "1.95.0"
 
+      - name: Install Temurin JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          architecture: x64
+
       - name: Set Cargo build parallelism
         shell: pwsh
         run: |
@@ -180,6 +187,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path $game, $launcher | Out-Null
           Copy-Item -Path "dist/App/*" -Destination $game -Recurse -Force
           Remove-Item -LiteralPath (Join-Path $game "horizon-launcher.exe") -Force
+
+          # The preparer compiles the original exporter classes from the user's local game files.
+          # Ship a matching JDK, not Mojang's game files, so first launch works without a separate
+          # Java developer-kit installation.
+          $runtime = Join-Path $game "runtime"
+          New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+          Copy-Item -Path (Join-Path $env:JAVA_HOME "*") -Destination $runtime -Recurse -Force
+          if (!(Test-Path (Join-Path $runtime "bin/javac.exe") -PathType Leaf)) {
+            throw "The bundled Temurin JDK is missing bin/javac.exe."
+          }
 
           Copy-Item -LiteralPath "dist/App/horizon-launcher.exe" -Destination $launcher
 
