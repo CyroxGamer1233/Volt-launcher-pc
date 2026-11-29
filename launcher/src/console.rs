@@ -10,7 +10,7 @@ pub fn attach_for_cli() -> std::io::Result<()> {
     const INVALID_HANDLE_VALUE: isize = -1;
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn AttachConsole(process_id: u32) -> i32;
         fn GetStdHandle(kind: u32) -> *mut c_void;
         fn SetStdHandle(kind: u32, handle: *mut c_void) -> i32;
