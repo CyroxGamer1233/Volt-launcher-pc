@@ -33,6 +33,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       RUSTFLAGS: -C target-feature=+crt-static
+      HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
 
     steps:
       - name: Check out source
@@ -67,6 +68,15 @@ jobs:
             throw "Could not read the launcher version from launcher/Cargo.toml."
           }
           "APP_VERSION=$($Matches[1])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Check Microsoft sign-in configuration
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:HORIZON_MSA_CLIENT_ID)) {
+            Write-Warning "HORIZON_MSA_CLIENT_ID is not set. The Windows build can complete, but Microsoft sign-in will not be configured in this launcher build. The app registration must also have Mojang approval before Minecraft sign-in can work."
+          } else {
+            Write-Host "Microsoft sign-in client ID is configured (value not printed)."
+          }
 
       - name: Build desktop launcher
         run: cargo build --release --manifest-path launcher/Cargo.toml
