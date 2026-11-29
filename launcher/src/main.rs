@@ -1417,6 +1417,13 @@ enum Kind {
     Ghost,
 }
 
+#[derive(Clone, Copy)]
+enum ElyInput {
+    User,
+    Password,
+    Totp,
+}
+
 /// The element under the pointer and the one it just left, with when that happened. Hover
 /// backgrounds ease in and out from these rather than snapping.
 struct HoverState {
@@ -3457,8 +3464,85 @@ impl Launcher {
         horizon_launcher::proxy::announce(self.settings.proxy.clone());
     }
 
-    /// Settings' Microsoft accounts: who is signed in and plays, the sign-in with its code. The
-    /// rows are numbered from 01; returns them and how many there are.
+    /// One of the Ely.by login inputs.
+    fn ely_input_field(
+        &self,
+        id: &'static str,
+        kind: ElyInput,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (input, focus, focused, mask, placeholder) = match kind {
+            ElyInput::User => (
+                &self.ely_user_input,
+                self.ely_user_focus.clone(),
+                self.ely_user_focused,
+                false,
+                "Ely.by username or email",
+            ),
+            ElyInput::Password => (
+                &self.ely_password_input,
+                self.ely_password_focus.clone(),
+                self.ely_password_focused,
+                true,
+                "Ely.by password",
+            ),
+            ElyInput::Totp => (
+                &self.ely_totp_input,
+                self.ely_totp_focus.clone(),
+                self.ely_totp_focused,
+                false,
+                "2FA code (optional)",
+            ),
+        };
+        let field = div()
+            .id(id)
+            .track_focus(&focus)
+            .flex()
+            .items_center()
+            .w(px(280.))
+            .h(px(30.))
+            .px(px(12.))
+            .overflow_hidden()
+            .border_2()
+            .border_color(if focused { self.theme.accent } else { self.theme.outline })
+            .bg(self.theme.well)
+            .font_family(theme::MONO)
+            .text_size(px(12.))
+            .cursor_text()
+            .child(line_edit::content(
+                input,
+                &self.theme,
+                focused,
+                false,
+                mask,
+                placeholder,
+            ))
+            .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                window.focus(&focus);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let input = match kind {
+                    ElyInput::User => &mut this.ely_user_input,
+                    ElyInput::Password => &mut this.ely_password_input,
+                    ElyInput::Totp => &mut this.ely_totp_input,
+                };
+                match line_edit::handle(input, ev, cx) {
+                    line_edit::Key::Pass => return,
+                    line_edit::Key::Escape => window.blur(),
+                    _ => {}
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        line_edit::mouse(field, cx, move |this| match kind {
+            ElyInput::User => &mut this.ely_user_input,
+            ElyInput::Password => &mut this.ely_password_input,
+            ElyInput::Totp => &mut this.ely_totp_input,
+        })
+    }
+
+    /// Settings' Microsoft and Ely.by accounts. Secrets stay in the OS keychain, not accounts.json.
     fn account_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
         let t = self.theme;
         let mut rows = div().flex().flex_col();
@@ -3466,6 +3550,11 @@ impl Launcher {
         let selected = self.accounts.selected.clone();
         for (i, a) in self.accounts.accounts.clone().into_iter().enumerate() {
             let plays = selected.as_ref() == Some(&a.uuid);
+            let provider = self.accounts.provider(&a, account::store());
+            let provider_name = match provider {
+                account::Provider::Microsoft => "Microsoft",
+                account::Provider::ElyBy => "Ely.by",
+            };
             let uuid = a.uuid.clone();
             let mut actions = div().flex().gap(px(4.));
             if plays {
@@ -3514,11 +3603,10 @@ impl Launcher {
                 a.name.clone(),
                 Some(
                     div()
-                        .child(tr(if plays {
-                            "Microsoft account · plays"
-                        } else {
-                            "Microsoft account · signed in"
-                        }))
+                        .child(format!(
+                            "{provider_name} account · {}",
+                            if plays { "plays" } else { "signed in" }
+                        ))
                         .into_any_element(),
                 ),
                 Some(actions.into_any_element()),
@@ -3621,6 +3709,54 @@ impl Launcher {
             tr(title),
             Some(detail.into_any_element()),
             action,
+            &t,
+        ));
+
+        // Ely.by uses the Yggdrasil session provider. Its password is sent only to Ely.by over
+        // HTTPS; the account module stores the returned token in the OS credential manager.
+        n += 1;
+        let ely_status = match &self.ely_result {
+            Some(Ok(account)) => div()
+                .text_color(t.success)
+                .child(format!("Signed in to Ely.by as {}.", account.name)),
+            Some(Err(error)) => div().text_color(t.danger).child(error.clone()),
+            None => div().child(
+                "Use your Ely.by username/email and password. If two-factor authentication is enabled, enter the current 6-digit code too.",
+            ),
+        };
+        let ely_detail = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(ely_status)
+            .child(
+                "Ely.by accounts use Ely.by-compatible Yggdrasil servers. They do not count as a Microsoft/Mojang licence and cannot download official Minecraft files.",
+            )
+            .child(self.ely_input_field("ely-user", ElyInput::User, cx))
+            .child(self.ely_input_field("ely-password", ElyInput::Password, cx))
+            .child(self.ely_input_field("ely-totp", ElyInput::Totp, cx));
+        let ely_action = if self.ely_busy {
+            Some(
+                text(theme::CAPTION)
+                    .text_color(t.muted)
+                    .child("Signing in to Ely.by…")
+                    .into_any_element(),
+            )
+        } else {
+            Some(
+                button("ely-sign-in", "Sign in with Ely.by", Kind::Secondary, &t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.start_ely_sign_in();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            )
+        };
+        rows = rows.child(index_row(
+            n,
+            "Ely.by account",
+            Some(ely_detail.into_any_element()),
+            ely_action,
             &t,
         ));
         (rows, n)
