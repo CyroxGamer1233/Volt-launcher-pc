@@ -3076,9 +3076,8 @@ impl Settings {
         Self::parse(&fs::read_to_string(data_dir().join("settings.json")).unwrap_or_default())
     }
     pub fn parse(text: &str) -> Self {
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
-            return Self::default();
-        };
+        let mut value =
+            serde_json::from_str::<serde_json::Value>(text).unwrap_or(serde_json::Value::Null);
         if let Some(fields) = value.as_object_mut() {
             // An appearance from a newer launcher is Dark, not a reason to lose every setting.
             if fields
