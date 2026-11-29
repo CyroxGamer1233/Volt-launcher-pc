@@ -2879,6 +2879,8 @@ pub enum Msg {
     /// None when secrets are kept in the OS keychain, else what to say: they last only until
     /// the launcher closes, and why.
     Keychain(Option<String>),
+    /// Ely.by sign-in completed on its worker thread; the password is never sent through a UI message.
+    ElySignedIn(Result<crate::account::Account, String>),
     /// Whether an account in the launcher owned the game at its last check (the owner gate).
     Owner(bool),
     /// The owner gate's answer for the game about to start: the selected account's session
