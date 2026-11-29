@@ -86,7 +86,11 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($appVersion)) {
             $appVersion = $package.version
           }
+          $date = Get-Date -Format "yyyy.MM.dd"
+          $gameVersionTag = "v$date.$env:GITHUB_RUN_NUMBER"
           "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "HORIZON_VERSION=$gameVersionTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "GAME_RELEASE_TAG=$gameVersionTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Check Microsoft sign-in configuration
         shell: pwsh
@@ -218,7 +222,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $date = Get-Date -Format "yyyy.MM.dd"
-          $gameTag = "v$date.$env:GITHUB_RUN_NUMBER"
+          $gameTag = $env:GAME_RELEASE_TAG
           $launcherTag = $env:HORIZON_LAUNCHER_TAG
           if ([string]::IsNullOrWhiteSpace($launcherTag)) {
             $launcherTag = "launcher@0.2.$env:GITHUB_RUN_NUMBER"
