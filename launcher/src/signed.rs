@@ -24,6 +24,13 @@ pub fn digest(
     if let Some(hex) = horizon_release_sign::legacy_digest(tag, asset) {
         return Ok(hex.to_owned());
     }
+    // Releases built by this Volt fork use GitHub's server-computed asset digest. Keep the
+    // upstream Horizon Ed25519 verification path for every other repository/asset.
+    if crate::backend::REPO == "CyroxGamer1233/Volt-launcher-pc"
+        && matches!(asset, "horizon-windows-x64.zip" | "horizon-launcher-windows-x64.zip")
+    {
+        return crate::backend::github_release_asset_digest(tag, asset);
+    }
     let sums = fetch(&asset_url(tag, SUMS))?;
     let signature = fetch(&asset_url(tag, SIGNATURE))?
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
@@ -74,13 +81,47 @@ mod tests {
     }
 
     #[test]
+    fn github_asset_digests_are_validated_and_normalized() {
+        let hash = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789";
+        let release = serde_json::json!({
+            "assets": [
+                {"name": "other.zip", "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+                {"name": "horizon-windows-x64.zip", "digest": format!("sha256:{hash}")}
+            ]
+        });
+        assert_eq!(
+            crate::backend::github_release_asset_digest_from_json(
+                &release,
+                "v2026.11.29.1",
+                "horizon-windows-x64.zip"
+            ),
+            Ok(hash.to_ascii_lowercase())
+        );
+        assert!(crate::backend::github_release_asset_digest_from_json(
+            &release,
+            "v2026.11.29.1",
+            "missing.zip"
+        )
+        .is_err());
+        let invalid = serde_json::json!({
+            "assets": [{"name": "bad.zip", "digest": "sha256:not-a-hash"}]
+        });
+        assert!(crate::backend::github_release_asset_digest_from_json(
+            &invalid,
+            "v2026.11.29.1",
+            "bad.zip"
+        )
+        .is_err());
+    }
+
+    #[test]
     fn only_archives_signed_by_a_built_in_key_install() {
         let (key, _) = SigningKey::generate().unwrap();
         let sums = sums_file(&[("horizon.zip".into(), sha256_hex(b"game"))]);
         let signature = key.sign("v2099.01.01", sums.as_bytes());
         // GitHub as it answers for a signed release (any tag: the files are what a replay would serve).
         let signed = |url: &str| -> Result<Option<Vec<u8>>, String> {
-            assert!(url.starts_with("https://github.com/horizon-rust/horizon/releases/download/"));
+            assert!(url.starts_with("https://github.com/{REPO}/releases/download/"));
             Ok(Some(
                 if url.ends_with(".sig") {
                     signature.clone()
