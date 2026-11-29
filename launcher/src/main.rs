@@ -234,6 +234,18 @@ struct Launcher {
     accounts: Accounts,
     sign_in: Option<SignIn>,
     sign_in_state: Option<SignInState>,
+    /// Ely.by Yggdrasil login form. Password and TOTP are cleared after every attempt.
+    ely_user_input: line_edit::LineEdit,
+    ely_password_input: line_edit::LineEdit,
+    ely_totp_input: line_edit::LineEdit,
+    ely_user_focus: FocusHandle,
+    ely_password_focus: FocusHandle,
+    ely_totp_focus: FocusHandle,
+    ely_user_focused: bool,
+    ely_password_focused: bool,
+    ely_totp_focused: bool,
+    ely_busy: bool,
+    ely_result: Option<Result<account::Account, String>>,
     /// What to say when the keychain doesn't keep sign-ins ([`account::no_keychain`]).
     keychain: Option<String>,
     /// Whether an account here owns the game, by the keychain's last answers (the owner gate);
@@ -475,6 +487,17 @@ impl Launcher {
             accounts: Accounts::load(),
             sign_in: None,
             sign_in_state: None,
+            ely_user_input: line_edit::LineEdit::new(String::new(), 256, 36),
+            ely_password_input: line_edit::LineEdit::new(String::new(), 512, 36),
+            ely_totp_input: line_edit::LineEdit::new(String::new(), 32, 16),
+            ely_user_focus: cx.focus_handle(),
+            ely_password_focus: cx.focus_handle(),
+            ely_totp_focus: cx.focus_handle(),
+            ely_user_focused: false,
+            ely_password_focused: false,
+            ely_totp_focused: false,
+            ely_busy: false,
+            ely_result: None,
             keychain: None,
             owner: None,
             owner_screen_open: false,
@@ -745,6 +768,19 @@ impl Launcher {
                 // The page reads is_prepared when drawn; `changed` redraws it.
                 Msg::Reused(_) => self.installed = backend::installed(),
                 Msg::Keychain(said) => self.keychain = said,
+                Msg::ElySignedIn(result) => {
+                    self.ely_busy = false;
+                    self.ely_password_input.set(String::new());
+                    self.ely_totp_input.set(String::new());
+                    match &result {
+                        Ok(_) => {
+                            self.accounts = Accounts::load();
+                            self.owner = Some(self.accounts.has_owner(account::store()));
+                        }
+                        Err(_) => {}
+                    }
+                    self.ely_result = Some(result);
+                }
                 Msg::Owner(owns) => self.owner = Some(owns),
                 Msg::Playing(playing) => self.playing = playing,
                 Msg::JavaGame(id, home, cmd) => {
@@ -785,10 +821,9 @@ impl Launcher {
                                 continue;
                             }
                         };
-                        // Past the gate by the developer option alone is no owner.
-                        if !self.settings.dev_offline {
-                            self.owner = Some(true);
-                        }
+                        // Only an official Microsoft/Xbox entitlement counts as game ownership.
+                        self.accounts = Accounts::load();
+                        self.owner = Some(self.accounts.has_owner(account::store()));
                         if let Some(file) = file {
                             cmd.arg("--session-file").arg(file);
                         }
@@ -1328,6 +1363,27 @@ impl Launcher {
             old.cancel();
         }
         self.sign_in_state = Some(SignInState::Starting);
+    }
+
+    /// Starts Ely.by's Yggdrasil sign-in on a worker. Credentials are consumed from the fields
+    /// immediately; only the provider's access/client tokens are retained in Windows Credential
+    /// Manager by the account module.
+    fn start_ely_sign_in(&mut self) {
+        let login = self.ely_user_input.text().trim().to_owned();
+        let password = self.ely_password_input.take();
+        let totp = self.ely_totp_input.take();
+        if login.is_empty() || password.is_empty() {
+            self.ely_result = Some(Err("Enter your Ely.by username/email and password.".into()));
+            self.ely_busy = false;
+            return;
+        }
+        self.ely_busy = true;
+        self.ely_result = None;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = account::sign_in_ely_by_and_save(&login, &password, &totp);
+            let _ = tx.send(Msg::ElySignedIn(result));
+        });
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
@@ -4015,6 +4071,9 @@ impl Render for Launcher {
         self.github.note_focus(window);
         self.args_focused = self.args_focus.is_focused(window);
         self.proxy_focused = self.proxy_focus.is_focused(window);
+        self.ely_user_focused = self.ely_user_focus.is_focused(window);
+        self.ely_password_focused = self.ely_password_focus.is_focused(window);
+        self.ely_totp_focused = self.ely_totp_focus.is_focused(window);
         let size = window.viewport_size();
         let content = match self.page {
             Page::Play => self.play_page(cx),
